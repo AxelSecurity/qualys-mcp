@@ -279,6 +279,60 @@ async def aws_org_connectors(limit: int = 50, detail: str = "standard") -> dict:
     return await asyncio.to_thread(aws_org_connectors_agg, limit=limit, detail=detail)
 
 
+def _cve_impact_sync(cves, max_hosts):
+    import re
+    from datetime import datetime, timezone
+    from qualys.aggregators import investigate_cve_agg
+    norm, seen = [], set()
+    for c in cves or []:
+        c = str(c).strip().upper()
+        if re.fullmatch(r"CVE-\d{4}-\d{4,}", c) and c not in seen:
+            seen.add(c)
+            norm.append(c)
+    results = []
+    for c in norm:
+        try:
+            r = investigate_cve_agg(c, detail="detailed", host_limit=max_hosts)
+            r["status"] = "ok" if r.get("qids") else "no_qid_mapping"
+        except Exception as e:  # keep going on per-CVE failures
+            r = {"cve": c, "status": "error", "error": str(e)[:300]}
+        results.append(r)
+    all_hosts = {}
+    for r in results:
+        for h in (r.get("confirmedHosts") or {}).get("hosts", []):
+            e = all_hosts.setdefault(h.get("hostId"), {**h, "cves": []})
+            e["cves"].append(r["cve"])
+    return {
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "cvesRequested": norm,
+        "results": results,
+        "summary": {
+            "cveCount": len(norm),
+            "cvesWithQids": sum(1 for r in results if r.get("qids")),
+            "cvesWithConfirmedHosts": sum(1 for r in results if (r.get("confirmedHosts") or {}).get("hostCount")),
+            "uniqueAffectedHosts": len(all_hosts),
+            "lookupErrors": [r["cve"] for r in results
+                             if r.get("status") == "error" or (r.get("confirmedHosts") or {}).get("lookupOk") is False],
+        },
+    }
+
+
+@mcp.tool()
+async def cve_impact(cves: list[str], max_hosts: int = 0) -> dict:
+    """[Investigation] Structured impact report for a list of CVEs — for automated pipelines (e.g. SOC alert triage).
+
+    USE WHEN: an automation needs machine-readable data for several CVEs at once: QID mapping, KB details
+    (severity, CVSS, QDS, threat intel, ransomware, patch, diagnosis, solution), assets running the affected
+    software (CSAM), and the COMPLETE list of hosts with open VMDR detections (New/Active/Re-Opened).
+
+    Parameters:
+        cves: list of CVE IDs (invalid/duplicate entries are dropped)
+        max_hosts: max confirmed hosts per CVE (0 = all, default)
+
+    Returns: JSON with per-CVE results and a cross-CVE summary (unique affected hosts, lookup errors)."""
+    return await asyncio.to_thread(_cve_impact_sync, cves, max_hosts)
+
+
 def main():
     if not BASE_URL:
         raise EnvironmentError(
@@ -290,7 +344,7 @@ def main():
         _log(f"qualys-mcp v0.2.9 — POD={_resolved_pod}  BASE_URL={BASE_URL}  GATEWAY_URL={GATEWAY_URL}")
     else:
         _log(f"qualys-mcp v0.2.9 — BASE_URL={BASE_URL}  GATEWAY_URL={GATEWAY_URL}")
-    _log("8 tools: investigate, assess_risk, check_compliance, plan_remediation, security_overview, reports, cache_status, aws_org_connectors")
+    _log("9 tools: investigate, assess_risk, check_compliance, plan_remediation, security_overview, reports, cache_status, aws_org_connectors, cve_impact")
     if CACHE_MODE == "aggressive":
         warmup = Thread(target=_warmup_vmdr_cache, daemon=True, name="vmdr-cache-warmup")
         warmup.start()

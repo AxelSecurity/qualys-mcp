@@ -803,7 +803,8 @@ def weekly_priorities(limit: int = 10, sort_by: str = "trurisk", tag: str = "", 
     return _apply_detail_level(result, detail, list_keys=['topRiskAssets', 'priorities'])
 
 
-def investigate_cve_agg(cve: str, detail: str = "standard") -> dict:
+def investigate_cve_agg(cve: str, detail: str = "standard", host_limit: int = 50) -> dict:
+    """host_limit: max affected hosts returned (0 = all)."""
     result = {'cve': cve, 'qids': [], 'severity': 0, 'qds': 0,
               'qds_factors': '',
               'title': '', 'patchAvailable': False, 'solution': '',
@@ -971,8 +972,9 @@ def investigate_cve_agg(cve: str, detail: str = "standard") -> dict:
                     entry['qds'] = q_qds
         result['summary']['confirmedAffected'] = host_count
         result['summary']['vmdrLookupOk'] = det.get('ok', False)
+        shown = hosts if host_limit <= 0 else hosts[:host_limit]
         if host_count:
-            result['affectedAssets'] = hosts[:50]
+            result['affectedAssets'] = shown
         if det.get('ok'):
             note = (f'{host_count} hosts have open detections (New/Active/Re-Opened) for '
                     f'{cve} across {det.get("qidsChecked", 0)} QIDs.')
@@ -983,7 +985,8 @@ def investigate_cve_agg(cve: str, detail: str = "standard") -> dict:
             'searchedBy': f'VMDR detections for {det.get("qidsChecked", 0)} QIDs',
             'hostCount': host_count,
             'lookupOk': det.get('ok', False),
-            'hosts': hosts[:50],
+            'hosts': shown,
+            'hostsTruncated': len(shown) < host_count,
             'note': note,
         }
 
